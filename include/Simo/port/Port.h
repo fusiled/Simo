@@ -432,6 +432,101 @@ bool CallbackContractInPort<Payload, ReturnType, Contract>::connect(
   return CallbackInPort<Payload, ReturnType>::connect(other_casted);
 }
 
+/// Port that can send and receive callback payloads with contract logic.
+///
+/// The outbound callback port is connected to the peer's inbound callback
+/// port, and vice versa. Payload and return types can differ by direction.
+template <typename OutPayload, typename InPayload, typename OutReturnType,
+          typename InReturnType, typename Contract>
+class SIMO_PUBLIC BidirectionalCallbackContractPort : public Port {
+ public:
+  template <typename, typename, typename, typename, typename>
+  friend class BidirectionalCallbackContractPort;
+
+  using Callback = CallbackInPort<InPayload, InReturnType>::Callback;
+
+  BidirectionalCallbackContractPort() = default;
+
+  explicit BidirectionalCallbackContractPort(Callback callback)
+      : in_port(std::move(callback)) {}
+
+  BOOST_TYPE_INDEX_REGISTER_RUNTIME_CLASS(Port)
+  [[nodiscard]]
+  bool connect(Port* other) override;
+
+  [[nodiscard]]
+  bool connected() const override {
+    return out_port.connected() && in_port.connected();
+  }
+
+  void in_callback(Callback callback) { in_port.callback(std::move(callback)); }
+
+  [[nodiscard]]
+  bool in_has_callback() const {
+    return in_port.has_callback();
+  }
+
+  template <typename Arg>
+    requires std::constructible_from<OutPayload, Arg&&>
+  decltype(auto) send_out(Arg&& payload) {
+    return out_port.send(std::forward<Arg>(payload));
+  }
+
+  [[nodiscard]]
+  std::optional<Contract> contract() {
+    return in_port.contract();
+  }
+
+  void contract(Contract contract) {
+    in_port.contract(contract);
+    out_port.contract(std::move(contract));
+  }
+
+  void connected_port_contract_predicate(
+      std::function<bool(Contract)> predicate) {
+    in_port.connected_port_contract_predicate(predicate);
+    out_port.connected_port_contract_predicate(std::move(predicate));
+  }
+
+  [[nodiscard]]
+  std::expected<bool, VERIFY_CONTRACT_ERROR>
+  verify_connected_port_contract() {
+    auto outbound_result = out_port.verify_connected_port_contract();
+    if (!outbound_result) {
+      return std::unexpected(outbound_result.error());
+    }
+
+    auto inbound_result = in_port.verify_connected_port_contract();
+    if (!inbound_result) {
+      return std::unexpected(inbound_result.error());
+    }
+
+    return *outbound_result && *inbound_result;
+  }
+
+ protected:
+  CallbackContractOutPort<OutPayload, OutReturnType, Contract> out_port;
+  CallbackContractInPort<InPayload, InReturnType, Contract> in_port;
+};
+
+template <typename OutPayload, typename InPayload, typename OutReturnType,
+          typename InReturnType, typename Contract>
+bool BidirectionalCallbackContractPort<OutPayload, InPayload, OutReturnType,
+                                      InReturnType, Contract>::connect(
+    Port* other) {
+  if (other == nullptr) {
+    return false;
+  }
+  auto* other_casted = boost::typeindex::runtime_cast<
+      BidirectionalCallbackContractPort<InPayload, OutPayload, InReturnType,
+                                        OutReturnType, Contract>*>(other);
+  if (other_casted == nullptr) {
+    return false;
+  }
+  return out_port.connect(&other_casted->in_port) &&
+         in_port.connect(&other_casted->out_port);
+}
+
 /// Port that can send and receive payloads on separate channels.
 /// It can be connected to a BidirectionalPortTyped<InPayload,OutPayload> (note
 /// the types are inverted).

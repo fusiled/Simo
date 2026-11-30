@@ -79,6 +79,16 @@ BOOST_AUTO_TEST_CASE(PortsReportTheirConnectionState) {
   BOOST_REQUIRE(bidirectional_left.connect(&bidirectional_right));
   BOOST_CHECK(bidirectional_left.connected());
   BOOST_CHECK(bidirectional_right.connected());
+
+  Ports::BidirectionalCallbackContractPort<int, int, bool, bool, int>
+      callback_left;
+  Ports::BidirectionalCallbackContractPort<int, int, bool, bool, int>
+      callback_right;
+  BOOST_CHECK(!callback_left.connected());
+  BOOST_CHECK(!callback_right.connected());
+  BOOST_REQUIRE(callback_left.connect(&callback_right));
+  BOOST_CHECK(callback_left.connected());
+  BOOST_CHECK(callback_right.connected());
 }
 
 BOOST_AUTO_TEST_CASE(CallbackInPortSendReturnsFalseWhenDisconnected) {
@@ -198,6 +208,71 @@ BOOST_AUTO_TEST_CASE(CallbackContractPortsConnectionSuccess) {
   BOOST_CHECK_EQUAL(out.verify_connected_port_contract().value(), false);
   in.contract(9);
   BOOST_CHECK_EQUAL(out.verify_connected_port_contract().value(), true);
+}
+
+BOOST_AUTO_TEST_CASE(BidirectionalCallbackContractPortsCommunicate) {
+  std::string left_received;
+  int right_received = 0;
+  Ports::BidirectionalCallbackContractPort<int, std::string, bool, std::size_t,
+                                           int>
+      left([&](std::string value) {
+        left_received = value;
+        return value.size();
+      });
+  Ports::BidirectionalCallbackContractPort<std::string, int, std::size_t, bool,
+                                           int>
+      right;
+  right.in_callback([&](const int value) {
+    right_received = value;
+    return false;
+  });
+
+  BOOST_REQUIRE(left.connect(&right));
+
+  const auto left_result = left.send_out(3);
+  BOOST_REQUIRE(left_result);
+  BOOST_CHECK_EQUAL(*left_result, false);
+  BOOST_CHECK_EQUAL(right_received, 3);
+
+  const auto right_result = right.send_out(std::string("reply"));
+  BOOST_REQUIRE(right_result);
+  BOOST_CHECK_EQUAL(*right_result, 5U);
+  BOOST_CHECK_EQUAL(left_received, "reply");
+}
+
+BOOST_AUTO_TEST_CASE(BidirectionalCallbackContractPortsVerifyContracts) {
+  Ports::BidirectionalCallbackContractPort<int, std::string, void, bool, int>
+      left;
+  Ports::BidirectionalCallbackContractPort<std::string, int, bool, void, int>
+      right;
+
+  left.contract(10);
+  right.contract(20);
+  left.connected_port_contract_predicate([](const int value) {
+    return value == 20;
+  });
+  right.connected_port_contract_predicate([](const int value) {
+    return value == 10;
+  });
+
+  BOOST_REQUIRE(right.connect(&left));
+  BOOST_CHECK(*left.verify_connected_port_contract());
+  BOOST_CHECK(*right.verify_connected_port_contract());
+}
+
+BOOST_AUTO_TEST_CASE(BidirectionalCallbackContractPortsRejectMismatches) {
+  Ports::BidirectionalCallbackContractPort<int, int, bool, bool, int> port;
+  Ports::BidirectionalCallbackContractPort<std::string, int, bool, bool, int>
+      different_payload;
+  Ports::BidirectionalCallbackContractPort<int, int, void, bool, int>
+      different_return;
+  Ports::BidirectionalCallbackContractPort<int, int, bool, bool, std::string>
+      different_contract;
+
+  BOOST_CHECK(!port.connect(nullptr));
+  BOOST_CHECK(!port.connect(&different_payload));
+  BOOST_CHECK(!port.connect(&different_return));
+  BOOST_CHECK(!port.connect(&different_contract));
 }
 
 BOOST_AUTO_TEST_CASE(CallbackInPortMovesRvaluePayloadToCallback) {

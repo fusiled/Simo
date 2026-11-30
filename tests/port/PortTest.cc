@@ -248,12 +248,10 @@ BOOST_AUTO_TEST_CASE(BidirectionalCallbackContractPortsVerifyContracts) {
 
   left.contract(10);
   right.contract(20);
-  left.connected_port_contract_predicate([](const int value) {
-    return value == 20;
-  });
-  right.connected_port_contract_predicate([](const int value) {
-    return value == 10;
-  });
+  left.connected_port_contract_predicate(
+      [](const int value) { return value == 20; });
+  right.connected_port_contract_predicate(
+      [](const int value) { return value == 10; });
 
   BOOST_REQUIRE(right.connect(&left));
   BOOST_CHECK(*left.verify_connected_port_contract());

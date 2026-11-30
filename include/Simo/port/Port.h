@@ -243,7 +243,7 @@ class SIMO_PUBLIC ContractInterface {
 
   void connected_port_contract_predicate(
       std::function<bool(Contract)> predicate) {
-    connected_port_contract_predicate_ = predicate;
+    connected_port_contract_predicate_ = std::move(predicate);
   }
   std::expected<bool, VERIFY_CONTRACT_ERROR> verify_connected_port_contract() {
     if (connected_port_ == nullptr) {
@@ -489,8 +489,7 @@ class SIMO_PUBLIC BidirectionalCallbackContractPort : public Port {
   }
 
   [[nodiscard]]
-  std::expected<bool, VERIFY_CONTRACT_ERROR>
-  verify_connected_port_contract() {
+  std::expected<bool, VERIFY_CONTRACT_ERROR> verify_connected_port_contract() {
     auto outbound_result = out_port.verify_connected_port_contract();
     if (!outbound_result) {
       return std::unexpected(outbound_result.error());
@@ -512,14 +511,15 @@ class SIMO_PUBLIC BidirectionalCallbackContractPort : public Port {
 template <typename OutPayload, typename InPayload, typename OutReturnType,
           typename InReturnType, typename Contract>
 bool BidirectionalCallbackContractPort<OutPayload, InPayload, OutReturnType,
-                                      InReturnType, Contract>::connect(
-    Port* other) {
+                                       InReturnType,
+                                       Contract>::connect(Port* other) {
   if (other == nullptr) {
     return false;
   }
-  auto* other_casted = boost::typeindex::runtime_cast<
-      BidirectionalCallbackContractPort<InPayload, OutPayload, InReturnType,
-                                        OutReturnType, Contract>*>(other);
+  auto* other_casted =
+      boost::typeindex::runtime_cast<BidirectionalCallbackContractPort<
+          InPayload, OutPayload, InReturnType, OutReturnType, Contract>*>(
+          other);
   if (other_casted == nullptr) {
     return false;
   }

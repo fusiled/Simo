@@ -43,6 +43,38 @@ The [nix](https://nixos.org/learn/) flake simplifies the setup of the dependenci
 - Run `nix develop` to enter a virtual environment with all the required tools installed.
 The GitHub actions run entering the virtual environment of `nix develop`.
 
+### Support scripts
+
+From the repository root, enter Simo's development shell with `nix develop`,
+then run `cpp-check-format`, `run-ast-grep`, or `verify-coverage ./build 70`
+directly. You can also run each script with `nix run`.
+
+```bash
+nix run .#cpp-check-format                 # Add -- --auto-format to apply fixes
+nix run .#run-ast-grep                     # Scan include/ using the repository rules
+nix run .#verify-coverage -- ./build 70    # Check region coverage after running instrumented tests
+```
+
+To put all three commands on another project's development shell `PATH`, add Simo
+to that project's flake inputs and include `simo` in the arguments to `outputs`.
+
+```nix
+inputs.simo.url = "github:fusiled/Simo";
+```
+
+In the existing `pkgs.mkShell`, add the bundle to `packages` for the shell's system.
+
+```nix
+packages = [ simo.packages.${system}.support-scripts ];
+```
+
+For just one command, use its package directly, for example
+`simo.packages.${system}.cpp-check-format`. After `nix develop`, invoke the
+commands by name. They use the current project directory. `run-ast-grep` scans
+`include/` using the project's ast-grep configuration. `verify-coverage`
+expects LLVM `.profraw` files and an instrumented `libSimo.so` (Linux) or
+`libSimo.dylib` (macOS) in the specified build directory.
+
 ## First Steps
 
 Look inside [docs/guided_examples](./docs/guided_examples/README.md).

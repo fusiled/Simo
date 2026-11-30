@@ -29,9 +29,9 @@ jobs:
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
       - name: clang-format
-        run: nix develop --command  ${{github.workspace}}/support/scripts/cpp-check-format.sh
+        run: nix develop --command  cpp-check-format
       - name: ast-grep
-        run: nix develop --command  ${{github.workspace}}/support/scripts/run-ast-grep.sh
+        run: nix develop --command  run-ast-grep
   Configure-Build-and-Unit-Tests:
     strategy:
       matrix:

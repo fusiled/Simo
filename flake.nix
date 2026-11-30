@@ -63,9 +63,37 @@
           clang = pkgs.clangStdenv.mkDerivation SimoBaseAttributes;
           gcc = pkgs.gccStdenv.mkDerivation SimoBaseAttributes;
         };
+
+        supportScripts = pkgs.lib.mapAttrs (
+          name: runtimeInputs:
+          pkgs.writeShellApplication {
+            inherit name runtimeInputs;
+            text = ''exec ${pkgs.runtimeShell} ${./support/scripts + "/${name}.sh"} "$@"'';
+          }
+        ) (with pkgs; {
+          cpp-check-format = [
+            clang-tools
+            coreutils
+            diffutils
+            findutils
+          ];
+          run-ast-grep = [ ast-grep ];
+          verify-coverage = [
+            llvmPackages.llvm
+            jq
+            coreutils
+            findutils
+          ];
+        });
       in
       {
-        packages = derivationAttributes;
+        packages = derivationAttributes // supportScripts // {
+          support-scripts = pkgs.symlinkJoin {
+            name = "simo-support-scripts";
+            paths = builtins.attrValues supportScripts;
+          };
+        };
+        apps = pkgs.lib.mapAttrs (_: drv: flake-utils.lib.mkApp { inherit drv; }) supportScripts;
         checks = derivationAttributes;
 
         formatter = nixpkgs.legacyPackages.${system}.nixfmt;
@@ -78,6 +106,7 @@
             {
               inputsFrom = [ derivationAttributes.default ];
               packages = with pkgs; [
+                self.packages.${system}.support-scripts
                 git
                 bashInteractive
                 clang-tools

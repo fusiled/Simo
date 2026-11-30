@@ -40,4 +40,4 @@ jobs:
         working-directory: ${{github.workspace}}/build
         run: nix develop --command ctest -C ${{ env.BUILD_TYPE }}
       - name: Verify minimum coverage
-        run: nix develop --command ${{github.workspace}}/support/scripts/verify-coverage.sh ${{github.workspace}}/build
+        run: nix develop --command verify-coverage ${{github.workspace}}/build

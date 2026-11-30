@@ -66,7 +66,7 @@ std::expected<Context::RunStatus, InitializationStatus> Context::run_at(
     for (const auto& task : scheduledTasks[currentTime]) {
       task(currentTime);
     }
-    scheduledTasks[currentTime].clear();
+    scheduledTasks.erase(currentTime);
     nextTickHeap->pop();
   }
   state = State::STOPPED;
@@ -76,11 +76,9 @@ std::expected<Context::RunStatus, InitializationStatus> Context::run_at(
 void Context::schedule_at(const Time& time_target,
                           const SimulationCallable& callable) {
   SIMO_ASSERT(state == State::INITIALIZATION || time_target > currentTime);
-  scheduledTasks[time_target].emplace_back(callable);
-  if (state == State::INITIALIZATION) {
-    return;
-  }
-  if (scheduledTasks[time_target].size() == 1) {
+  auto& tasks = scheduledTasks[time_target];
+  tasks.emplace_back(callable);
+  if (state != State::INITIALIZATION && tasks.size() == 1) {
     // New tick to add to the event heap
     nextTickHeap->push(time_target.to_picoseconds());
   }

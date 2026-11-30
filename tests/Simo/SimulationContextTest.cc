@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -197,6 +198,23 @@ BOOST_AUTO_TEST_CASE(ContextSchedulesRepeatedFutureTickWhileRunning) {
   sim_ctx.run_at(Time(6));
 
   BOOST_CHECK_EQUAL(calls_at_five, 2U);
+}
+
+BOOST_AUTO_TEST_CASE(ContextReleasesCompletedAndPendingCallbackCaptures) {
+  auto completed = std::make_shared<int>(0);
+  auto pending = std::make_shared<int>(0);
+  {
+    Context sim_ctx;
+    sim_ctx.schedule_at(Time(1), [completed](Time) { ++*completed; });
+    sim_ctx.schedule_at(Time(2), [pending](Time) { ++*pending; });
+    sim_ctx.run_at(Time(1));
+
+    BOOST_CHECK_EQUAL(*completed, 1);
+    BOOST_CHECK_EQUAL(completed.use_count(), 1);
+    BOOST_CHECK_GT(pending.use_count(), 1);
+  }
+  BOOST_CHECK_EQUAL(*pending, 0);
+  BOOST_CHECK_EQUAL(pending.use_count(), 1);
 }
 
 BOOST_AUTO_TEST_CASE(ContextSchedulesEarlierFutureTickWhileLaterTickQueued) {

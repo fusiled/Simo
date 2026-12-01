@@ -200,6 +200,63 @@ BOOST_AUTO_TEST_CASE(ContextSchedulesRepeatedFutureTickWhileRunning) {
   BOOST_CHECK_EQUAL(calls_at_five, 2U);
 }
 
+BOOST_AUTO_TEST_CASE(ContextDispatchesPendingTickOnceAfterReinitialization) {
+  Context sim_ctx;
+  unsigned calls = 0;
+  sim_ctx.schedule_at(Time::one, [&] { ++calls; });
+  BOOST_REQUIRE(sim_ctx.initialize().success());
+  BOOST_REQUIRE(sim_ctx.initialize().success());
+
+  const auto result = sim_ctx.run_at(Time::one);
+  BOOST_REQUIRE(result.has_value());
+  BOOST_CHECK(*result == Context::RunStatus::STOPPED);
+  BOOST_CHECK_EQUAL(calls, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(ContextDispatchesWholeBatchWhileFutureTicksGrow) {
+  Context sim_ctx;
+  constexpr uint64_t last_tick = 257;
+  std::vector<uint64_t> observed;
+  const auto record = [&](Time t) { observed.push_back(t.to_picoseconds()); };
+  sim_ctx.schedule_at(Time::one, [&] {
+    for (uint64_t tick = last_tick; tick > 1; --tick) {
+      sim_ctx.schedule_at(Time(tick), record);
+    }
+    observed.push_back(0);
+  });
+  sim_ctx.schedule_at(Time::one, record);
+
+  sim_ctx.run_at(Time(last_tick));
+
+  BOOST_REQUIRE_EQUAL(observed.size(), last_tick + 1);
+  for (uint64_t i = 0; i <= last_tick; ++i) {
+    BOOST_CHECK_EQUAL(observed[i], i);
+  }
+}
+
+BOOST_AUTO_TEST_CASE(ContextReusesCallbackBatchesAcrossRuns) {
+  Context sim_ctx;
+  for (const unsigned count : {4U, 5U, 2U, 9U}) {
+    std::vector<unsigned> order;
+    auto capture = std::make_shared<int>(0);
+    std::weak_ptr<int> lifetime = capture;
+    const auto tick = sim_ctx.current_time() + Time::one;
+    for (unsigned i = 0; i < count; ++i) {
+      sim_ctx.schedule_at(tick, [&, capture, i](Time) {
+        ++*capture;
+        order.push_back(i);
+      });
+    }
+    capture.reset();
+    BOOST_REQUIRE(sim_ctx.run_at(tick).has_value());
+    BOOST_CHECK(lifetime.expired());
+    BOOST_REQUIRE_EQUAL(order.size(), count);
+    for (unsigned i = 0; i < count; ++i) {
+      BOOST_CHECK_EQUAL(order[i], i);
+    }
+  }
+}
+
 BOOST_AUTO_TEST_CASE(ContextReleasesCompletedAndPendingCallbackCaptures) {
   auto completed = std::make_shared<int>(0);
   auto pending = std::make_shared<int>(0);

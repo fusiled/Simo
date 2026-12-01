@@ -42,6 +42,7 @@
           ];
 
           buildInputs = with pkgs; [
+            abseil-cpp
             boost
             glaze
           ];

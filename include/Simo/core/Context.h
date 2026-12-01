@@ -19,12 +19,12 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <ranges>
 #include <string>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "./Time.h"
-#include "./internal/RadixHeap.h"
 #include "Simo/compiler/Compiler.h"
 #include "Simo/module/Module.h"
 #include "Simo/parameter/ParameterTrie.h"
@@ -71,7 +71,7 @@ class SIMO_PUBLIC Context {
 
   Context();
 
-  ~Context() = default;
+  ~Context();
 
   /// Initialize the context and the registered modules
   ///
@@ -135,8 +135,8 @@ class SIMO_PUBLIC Context {
  private:
   State state{State::INITIALIZATION};
   Time currentTime = Time::zero;
-  std::unique_ptr<Internal::RadixHeap> nextTickHeap;
-  std::unordered_map<Time, std::vector<SimulationCallable>> scheduledTasks;
+  struct EventQueue;
+  std::unique_ptr<EventQueue> eventQueue;
 
   Parameter::ParameterTrie parameters;
 

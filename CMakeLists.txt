@@ -87,7 +87,8 @@ find_package(Boost REQUIRED)
 message("Boost version: ${Boost_VERSION}")
 
 find_package(glaze REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE Boost::boost glaze::glaze)
+find_package(absl CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE Boost::boost glaze::glaze absl::flat_hash_map absl::inlined_vector)
 
 
 if (DEBUG_CMAKE)

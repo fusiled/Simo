@@ -31,6 +31,7 @@ Clone Simo and initialize the submodules:
 Build dependencies:
 - Clang (recommended) or gcc
 - CMake >= 3.31.0
+- [Abseil](https://abseil.io/)
 - Boost ([Boost.Test](https://www.boost.org/libs/test), [Boost.TypeIndex](https://www.boost.org/libs/type_index))
 - [Glaze](https://github.com/stephenberry/glaze)
 - [Doxygen](https://www.doxygen.nl/index.html) (for documentation)

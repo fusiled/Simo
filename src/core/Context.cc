@@ -1,9 +1,15 @@
 #include "Simo/core/Context.h"
 
+#include <absl/container/flat_hash_map.h>
+#include <absl/container/inlined_vector.h>
+
 #include <algorithm>
-#include <cstdlib>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <ranges>
-#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "Simo/core/Time.h"
 #include "Simo/core/internal/RadixHeap.h"
@@ -11,7 +17,18 @@
 
 namespace Simo {
 
-Context::Context() : nextTickHeap(new Internal::RadixHeap()) {}
+struct Context::EventQueue {
+  static constexpr std::size_t inlineCapacity = 4;
+  using CallbackBatch = absl::InlinedVector<SimulationCallable, inlineCapacity>;
+
+  Internal::RadixHeap ticks;
+  absl::flat_hash_map<uint64_t, CallbackBatch> tasks;
+  std::vector<CallbackBatch> spareBatches;
+};
+
+Context::Context() : eventQueue(std::make_unique<EventQueue>()) {}
+
+Context::~Context() = default;
 
 InitializationStatus Context::initialize() {
   // TODO add failure returns upon initialization. Need to propagate the error
@@ -25,13 +42,14 @@ InitializationStatus Context::initialize() {
     }
   }
   // Need to add all the times in order to the heap
-  std::vector<Time> all_times;
-  for (const auto& time : scheduledTasks | std::views::keys) {
-    all_times.push_back(time);
+  std::vector<uint64_t> all_ticks;
+  all_ticks.reserve(eventQueue->tasks.size());
+  for (const auto tick : eventQueue->tasks | std::views::keys) {
+    all_ticks.push_back(tick);
   }
-  std::ranges::sort(all_times);
-  for (const auto& t : all_times) {
-    nextTickHeap->push(t.to_picoseconds());
+  std::ranges::sort(all_ticks);
+  for (const auto tick : all_ticks) {
+    eventQueue->ticks.push(tick);
   }
 
   state = status.success() ? State::RUNNING : State::ERROR;
@@ -53,8 +71,8 @@ std::expected<Context::RunStatus, InitializationStatus> Context::run_at(
   }
   state = State::RUNNING;
   SIMO_ASSERT(final_time > currentTime);
-  while (!nextTickHeap->empty()) {
-    const uint64_t next_tick = nextTickHeap->peek();
+  while (!eventQueue->ticks.empty()) {
+    const uint64_t next_tick = eventQueue->ticks.peek();
     if (next_tick > final_time.to_picoseconds()) {
       // Next scheduled event is beyond final time.
       // Stop at the desired time
@@ -63,11 +81,18 @@ std::expected<Context::RunStatus, InitializationStatus> Context::run_at(
     }
     // Advance time to next tick
     currentTime = Time(next_tick);
-    for (const auto& task : scheduledTasks[currentTime]) {
-      task(currentTime);
+    // Callbacks can grow the map, so detach the current batch before dispatch.
+    if (auto batch = eventQueue->tasks.extract(next_tick); !batch.empty()) {
+      for (const auto& task : batch.mapped()) {
+        task(currentTime);
+      }
+      // Only batches that outgrew inline storage have a buffer to reuse.
+      if (batch.mapped().capacity() > EventQueue::inlineCapacity) {
+        batch.mapped().clear();
+        eventQueue->spareBatches.push_back(std::move(batch.mapped()));
+      }
     }
-    scheduledTasks.erase(currentTime);
-    nextTickHeap->pop();
+    eventQueue->ticks.pop();
   }
   state = State::STOPPED;
   return RunStatus::STOPPED;
@@ -76,11 +101,16 @@ std::expected<Context::RunStatus, InitializationStatus> Context::run_at(
 void Context::schedule_at(const Time& time_target,
                           const SimulationCallable& callable) {
   SIMO_ASSERT(state == State::INITIALIZATION || time_target > currentTime);
-  auto& tasks = scheduledTasks[time_target];
-  tasks.emplace_back(callable);
-  if (state != State::INITIALIZATION && tasks.size() == 1) {
+  const auto tick = time_target.to_picoseconds();
+  auto [it, inserted] = eventQueue->tasks.try_emplace(tick);
+  if (inserted && !eventQueue->spareBatches.empty()) {
+    it->second = std::move(eventQueue->spareBatches.back());
+    eventQueue->spareBatches.pop_back();
+  }
+  it->second.emplace_back(callable);
+  if (state != State::INITIALIZATION && inserted) {
     // New tick to add to the event heap
-    nextTickHeap->push(time_target.to_picoseconds());
+    eventQueue->ticks.push(tick);
   }
 }
 

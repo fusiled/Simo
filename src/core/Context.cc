@@ -1,29 +1,93 @@
 #include "Simo/core/Context.h"
 
-#include <absl/container/flat_hash_map.h>
 #include <absl/container/inlined_vector.h>
 
 #include <algorithm>
-#include <cstddef>
+#include <array>
+#include <bit>
 #include <cstdint>
+#include <map>
 #include <memory>
-#include <ranges>
 #include <utility>
 #include <vector>
 
 #include "Simo/core/Time.h"
-#include "Simo/core/internal/RadixHeap.h"
 #include "Simo/module/Module.h"
 
 namespace Simo {
 
 struct Context::EventQueue {
-  static constexpr std::size_t inlineCapacity = 4;
-  using CallbackBatch = absl::InlinedVector<SimulationCallable, inlineCapacity>;
+  using CallbackBatch = absl::InlinedVector<SimulationCallable, 4>;
 
-  Internal::RadixHeap ticks;
-  absl::flat_hash_map<uint64_t, CallbackBatch> tasks;
-  std::vector<CallbackBatch> spareBatches;
+  using BatchPtr = std::unique_ptr<CallbackBatch>;
+  static constexpr size_t slots = 4096;
+  static constexpr size_t mask = slots - 1;
+  std::array<BatchPtr, slots> wheel{};
+  std::array<uint64_t, 64> occupied{};
+  uint64_t groups = 0;
+  std::map<uint64_t, BatchPtr> overflow;
+  std::vector<BatchPtr> spareBatches;
+
+  bool empty() const { return groups == 0 && overflow.empty(); }
+
+  void add(uint64_t now, uint64_t tick, const SimulationCallable& callback) {
+    if (tick - now >= slots) {
+      auto& batch = overflow[tick];
+      if (!batch) batch = acquire_batch();
+      batch->push_back(callback);
+      return;
+    }
+    // A tick originally scheduled far ahead still owns its original FIFO.
+    if (!overflow.empty() && tick >= overflow.begin()->first) {
+      auto it = overflow.find(tick);
+      if (it != overflow.end()) {
+        it->second->push_back(callback);
+        return;
+      }
+    }
+    const size_t slot = tick & mask;
+    auto& batch = wheel[slot];
+    if (!batch) {
+      batch = acquire_batch();
+      occupied[slot / 64] |= uint64_t{1} << (slot % 64);
+      groups |= uint64_t{1} << (slot / 64);
+    }
+    batch->push_back(callback);
+  }
+
+  uint64_t next(uint64_t now) const {
+    if (!groups) return overflow.begin()->first;
+    const size_t slot = now & mask;
+    size_t g = slot / 64;
+    uint64_t bits = occupied[g] & (~uint64_t{0} << (slot % 64));
+    if (!bits) {
+      const auto later = groups & (~uint64_t{1} << g);
+      g = std::countr_zero(later ? later : groups);
+      bits = occupied[g];
+    }
+    const size_t index = g * 64 + std::countr_zero(bits);
+    const auto tick = now + ((index - slot) & mask);
+    return overflow.empty() ? tick : std::min(tick, overflow.begin()->first);
+  }
+
+  BatchPtr take(uint64_t tick) {
+    if (!overflow.empty() && overflow.begin()->first == tick)
+      return std::move(overflow.extract(overflow.begin()).mapped());
+    const size_t slot = tick & mask;
+    const size_t g = slot / 64;
+    occupied[g] &= ~(uint64_t{1} << (slot % 64));
+    if (!occupied[g]) groups &= ~(uint64_t{1} << g);
+    return std::move(wheel[slot]);
+  }
+
+  std::unique_ptr<CallbackBatch> acquire_batch() {
+    if (spareBatches.empty()) {
+      return std::make_unique<CallbackBatch>();
+    }
+    auto batch = std::move(spareBatches.back());
+    spareBatches.pop_back();
+    return batch;
+  }
 };
 
 Context::Context() : eventQueue(std::make_unique<EventQueue>()) {}
@@ -40,16 +104,6 @@ InitializationStatus Context::initialize() {
         !module_status.success()) {
       status.emplace_sub_error(module_status);
     }
-  }
-  // Need to add all the times in order to the heap
-  std::vector<uint64_t> all_ticks;
-  all_ticks.reserve(eventQueue->tasks.size());
-  for (const auto tick : eventQueue->tasks | std::views::keys) {
-    all_ticks.push_back(tick);
-  }
-  std::ranges::sort(all_ticks);
-  for (const auto tick : all_ticks) {
-    eventQueue->ticks.push(tick);
   }
 
   state = status.success() ? State::RUNNING : State::ERROR;
@@ -71,8 +125,8 @@ std::expected<Context::RunStatus, InitializationStatus> Context::run_at(
   }
   state = State::RUNNING;
   SIMO_ASSERT(final_time > currentTime);
-  while (!eventQueue->ticks.empty()) {
-    const uint64_t next_tick = eventQueue->ticks.peek();
+  while (!eventQueue->empty()) {
+    const uint64_t next_tick = eventQueue->next(currentTime.to_picoseconds());
     if (next_tick > final_time.to_picoseconds()) {
       // Next scheduled event is beyond final time.
       // Stop at the desired time
@@ -81,18 +135,12 @@ std::expected<Context::RunStatus, InitializationStatus> Context::run_at(
     }
     // Advance time to next tick
     currentTime = Time(next_tick);
-    // Callbacks can grow the map, so detach the current batch before dispatch.
-    if (auto batch = eventQueue->tasks.extract(next_tick); !batch.empty()) {
-      for (const auto& task : batch.mapped()) {
-        task(currentTime);
-      }
-      // Only batches that outgrew inline storage have a buffer to reuse.
-      if (batch.mapped().capacity() > EventQueue::inlineCapacity) {
-        batch.mapped().clear();
-        eventQueue->spareBatches.push_back(std::move(batch.mapped()));
-      }
+    auto batch = eventQueue->take(next_tick);
+    for (const auto& task : *batch) {
+      task(currentTime);
     }
-    eventQueue->ticks.pop();
+    batch->clear();
+    eventQueue->spareBatches.push_back(std::move(batch));
   }
   state = State::STOPPED;
   return RunStatus::STOPPED;
@@ -101,17 +149,8 @@ std::expected<Context::RunStatus, InitializationStatus> Context::run_at(
 void Context::schedule_at(const Time& time_target,
                           const SimulationCallable& callable) {
   SIMO_ASSERT(state == State::INITIALIZATION || time_target > currentTime);
-  const auto tick = time_target.to_picoseconds();
-  auto [it, inserted] = eventQueue->tasks.try_emplace(tick);
-  if (inserted && !eventQueue->spareBatches.empty()) {
-    it->second = std::move(eventQueue->spareBatches.back());
-    eventQueue->spareBatches.pop_back();
-  }
-  it->second.emplace_back(callable);
-  if (state != State::INITIALIZATION && inserted) {
-    // New tick to add to the event heap
-    eventQueue->ticks.push(tick);
-  }
+  eventQueue->add(currentTime.to_picoseconds(), time_target.to_picoseconds(),
+                  callable);
 }
 
 void Context::schedule_at(const Time& time_target,

@@ -234,6 +234,39 @@ BOOST_AUTO_TEST_CASE(ContextDispatchesWholeBatchWhileFutureTicksGrow) {
   }
 }
 
+BOOST_AUTO_TEST_CASE(TimingWheelOrdersRolloverOverflowAndSameTickCallbacks) {
+  Context ctx;
+  std::vector<unsigned> trace;
+  auto record = [&](uint64_t tick, unsigned id) {
+    ctx.schedule_at(Time(tick), [&, tick, id](Time t) {
+      BOOST_CHECK_EQUAL(t.to_picoseconds(), tick);
+      trace.push_back(id);
+    });
+  };
+  constexpr auto last = UINT64_MAX;
+  record(last, 10);
+  record(8192, 8);
+  record(4097, 6);
+  record(4096, 4);
+  record(0, 0);
+  ctx.schedule_at(Time(4095), [&](Time) {
+    trace.push_back(3);
+    record(4096, 5);
+    record(4097, 7);
+  });
+  ctx.schedule_at(Time(last - 63), [&](Time) {
+    trace.push_back(9);
+    record(last, 11);
+  });
+  record(1, 1);
+  record(64, 2);
+  BOOST_REQUIRE(ctx.run_at(Time(4094)).has_value());
+  BOOST_REQUIRE_EQUAL(trace.size(), 3U);
+  BOOST_REQUIRE(ctx.run_at(Time(last)).has_value());
+  BOOST_REQUIRE_EQUAL(trace.size(), 12U);
+  for (unsigned i = 0; i < trace.size(); ++i) BOOST_CHECK_EQUAL(trace[i], i);
+}
+
 BOOST_AUTO_TEST_CASE(ContextReusesCallbackBatchesAcrossRuns) {
   Context sim_ctx;
   for (const unsigned count : {4U, 5U, 2U, 9U}) {
